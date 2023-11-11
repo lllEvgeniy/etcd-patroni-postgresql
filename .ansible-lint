@@ -1,0 +1,22 @@
+---
+# Конфигурация ansible-lint для проекта
+
+skip_list:
+  - run-once[task]
+
+# Проверяем playbooks и roles
+kinds:
+  - playbook: "playbooks/*.yml"
+  - tasks: "roles/*/tasks/*.yml"
+  - vars: "roles/*/defaults/*.yml"
+  - vars: "inventories/*/group_vars/*.yml"
+  - handlers: "roles/*/handlers/*.yml"
+
+# Исключения
+exclude_paths:
+  - .cache/
+  - .git/
+  - venv/
+
+# Использовать production profile
+profile: production
