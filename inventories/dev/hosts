@@ -1,0 +1,17 @@
+[etcd]
+etcd1 ansible_host=185.246.222.200 ansible_port=22
+etcd2 ansible_host=185.246.222.205 ansible_port=22
+etcd3 ansible_host=185.246.222.203 ansible_port=22
+
+[postgresql]
+node1 ansible_host=185.246.222.200 ansible_port=22
+node2 ansible_host=185.246.222.205 ansible_port=22
+
+[patroni]
+node1 ansible_host=185.246.222.200 ansible_port=22
+node2 ansible_host=185.246.222.205 ansible_port=22
+
+[all:vars]
+ansible_user=root
+ansible_ssh_private_key_file=~/.ssh/id_ed25519
+ansible_ssh_common_args='-o StrictHostKeyChecking=no'

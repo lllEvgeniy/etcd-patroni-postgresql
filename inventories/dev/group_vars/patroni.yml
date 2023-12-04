@@ -1,0 +1,74 @@
+---
+# Переменные для группы patroni
+
+# Версия и установка
+patroni_version: "3.3.2"
+patroni_install_dir: "/opt/patroni"
+patroni_venv_dir: "{{ patroni_install_dir }}/venv"
+patroni_config_file: "/etc/patroni/config.yml"
+patroni_packages_dir: "{{ patroni_install_dir }}/packages"
+
+# Имя кластера
+patroni_scope: "patroni_cluster"
+patroni_namespace: "/patroni"
+
+# Настройки подключения к etcd
+etcd_hosts:
+  - "etcd1:2379"
+  - "etcd2:2379"
+  - "etcd3:2379"
+etcd_protocol: "https"
+
+# Директории для TLS сертификатов Patroni
+patroni_tls_dir: "{{ patroni_install_dir }}/.tls"
+patroni_ca_cert: "{{ patroni_tls_dir }}/ca.crt"
+patroni_cert_file: "{{ patroni_tls_dir }}/{{ inventory_hostname }}.crt"
+patroni_key_file: "{{ patroni_tls_dir }}/{{ inventory_hostname }}.key"
+
+# Настройки REST API
+patroni_restapi_listen: "0.0.0.0:8008"
+patroni_restapi_connect_address: "{{ ansible_host }}:8008"
+patroni_restapi_auth_username: "patroni"
+patroni_restapi_auth_password: "patroni_api_password"  # TODO: использовать vault
+patroni_restapi_verify_client: "optional"
+
+# Настройки логирования
+patroni_log_level: "INFO"
+patroni_log_dir: "/data/log/patroni"
+patroni_log_file_size: 50000000
+patroni_log_file_num: 10
+
+# Настройки bootstrap (начальная конфигурация кластера)
+patroni_bootstrap_dcs:
+  failsafe_mode: true
+  ttl: 30
+  loop_wait: 10
+  retry_timeout: 10
+  maximum_lag_on_failover: 1048576
+  synchronous_mode: true
+  synchronous_mode_strict: true
+  synchronous_mode_count: 1
+  master_start_timeout: 30
+
+# Настройки PostgreSQL для Patroni
+patroni_postgresql_use_pg_rewind: true
+patroni_postgresql_use_slots: true
+patroni_postgresql_bin_dir: "/usr/lib/postgresql/{{ postgresql_version }}/bin"
+patroni_postgresql_pgpass: "/home/postgres/.pgpass_patroni"
+
+# Настройки basebackup
+patroni_basebackup_max_rate: "100M"
+patroni_basebackup_checkpoint: "fast"
+
+# Теги для нод
+patroni_tags:
+  nofailover: false
+  noloadbalance: false
+  clonefrom: false
+  nosync: false
+
+# Watchdog (отключен по умолчанию)
+patroni_watchdog_mode: "off"
+
+# Python версия
+patroni_python_version: "3.12"

@@ -1,0 +1,38 @@
+---
+# Переменные для группы etcd
+
+# Версия etcd
+etcd_version: "v3.5.15"
+etcd_download_url: "https://github.com/etcd-io/etcd/releases/download/{{ etcd_version }}/etcd-{{ etcd_version }}-linux-amd64.tar.gz"
+
+# Директории
+etcd_data_dir: "/var/lib/etcd/default"
+etcd_config_dir: "/etc/etcd"
+etcd_tls_dir: "/etc/default/etcd/.tls"
+
+# Порты
+etcd_peer_port: 2380
+etcd_client_port: 2379
+
+# Настройки кластера
+etcd_cluster_token: "etcd_scope"
+etcd_initial_cluster_state: "new"  # После первого запуска изменить на "existing"
+
+# Список нод etcd кластера
+etcd_cluster_nodes:
+  - name: "etcd1"
+    ip: "185.246.222.200"
+  - name: "etcd2"
+    ip: "185.246.222.205"
+  - name: "etcd3"
+    ip: "185.246.222.203"
+
+# Настройки TLS
+etcd_tls_enabled: true
+etcd_ca_cert: "{{ etcd_tls_dir }}/ca.crt"
+etcd_cert_file: "{{ etcd_tls_dir }}/{{ inventory_hostname }}.crt"
+etcd_key_file: "{{ etcd_tls_dir }}/{{ inventory_hostname }}.key"
+
+# Таймауты
+etcd_election_timeout: 5000
+etcd_heartbeat_interval: 500

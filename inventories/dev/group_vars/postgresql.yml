@@ -1,0 +1,93 @@
+---
+# Переменные для группы postgresql
+
+# Управление через Patroni (пропустить initdb если true)
+patroni_managed: true
+
+# Версия PostgreSQL
+postgresql_version: 12
+postgresql_major_version: "{{ postgresql_version }}"
+
+# Директории
+postgresql_data_dir: "/data/{{ postgresql_major_version }}"
+postgresql_config_dir: "/data/{{ postgresql_major_version }}"
+postgresql_log_dir: "/data/log"
+postgresql_socket_dir: "/var/run/postgresql"
+postgresql_home_dir: "/home/postgres"
+
+# Порты
+postgresql_port: 5432
+
+# Пользователи и пароли (в продакшене использовать vault!)
+postgresql_superuser: "postgres"
+postgresql_superuser_password: "new_superuser_password"  # TODO: использовать vault
+postgresql_replication_user: "replicator"
+postgresql_replication_password: "new_repl_password"  # TODO: использовать vault
+postgresql_admin_user: "admin"
+postgresql_admin_password: "new_secure_password1"  # TODO: использовать vault
+
+# Параметры конфигурации PostgreSQL
+postgresql_shared_buffers: "512MB"
+postgresql_wal_level: "replica"
+postgresql_wal_keep_segments: 32  # 32 * 16MB = 512MB (для PostgreSQL 12)
+postgresql_max_connections: 100
+postgresql_effective_cache_size: "1GB"
+postgresql_maintenance_work_mem: "256MB"
+postgresql_max_wal_senders: 5
+postgresql_max_replication_slots: 5
+postgresql_checkpoint_completion_target: 0.7
+
+# Настройки репликации
+postgresql_hot_standby: "on"
+postgresql_synchronous_commit: "on"
+postgresql_synchronous_standby_names: "*"
+
+# Настройки логирования
+postgresql_log_connections: "on"
+postgresql_log_disconnections: "on"
+postgresql_log_statement: "ddl"
+postgresql_log_line_prefix: "%m [%p] %q%u@%d "
+postgresql_logging_collector: "on"
+postgresql_log_destination: "stderr"
+postgresql_log_directory: "{{ postgresql_log_dir }}"
+postgresql_log_filename: "postgresql-%Y-%m-%d.log"
+postgresql_log_rotation_size: "100MB"
+postgresql_log_rotation_age: "1d"
+postgresql_log_timezone: "Europe/Moscow"
+postgresql_timezone: "Europe/Moscow"
+
+# Настройки pg_hba.conf
+postgresql_pg_hba_rules:
+  - type: local
+    database: all
+    user: all
+    auth_method: peer
+  - type: host
+    database: all
+    user: all
+    address: "127.0.0.1/32"
+    auth_method: scram-sha-256
+  - type: host
+    database: all
+    user: all
+    address: "0.0.0.0/0"
+    auth_method: md5
+  - type: host
+    database: replication
+    user: null
+    user_var: postgresql_replication_user
+    address: "127.0.0.1/32"
+    auth_method: scram-sha-256
+  - type: host
+    database: replication
+    user: null
+    user_var: postgresql_replication_user
+    address: "192.168.60.0/24"
+    auth_method: scram-sha-256
+
+# Параметры initdb
+postgresql_initdb_options:
+  - "encoding=UTF8"
+  - "data-checksums"
+  - "username={{ postgresql_superuser }}"
+  - "auth=scram-sha-256"

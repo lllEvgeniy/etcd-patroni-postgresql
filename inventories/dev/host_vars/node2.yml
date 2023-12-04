@@ -1,0 +1,21 @@
+---
+# Переменные для node2 (PostgreSQL/Patroni)
+
+# Имя ноды для Patroni
+patroni_node_name: "node2"
+
+# IP адрес ноды
+node_ip: "185.246.222.205"
+
+# Приоритет для выбора лидера (ниже чем у node1)
+patroni_priority: 90
+
+# Теги для ноды
+# patroni_tags:
+#   nofailover: false
+#   noloadbalance: false
+#   clonefrom: true
+#   nosync: false
+
+# Специфичные настройки PostgreSQL для этой ноды (если нужны)
+# postgresql_shared_buffers: "1GB"

@@ -1,0 +1,19 @@
+---
+# Переменные для etcd3
+
+# Имя ноды
+etcd_name: "etcd3"
+
+# IP адрес ноды
+etcd_node_ip: "185.246.222.203"
+
+# Peer URL (для коммуникации между нодами etcd)
+etcd_initial_advertise_peer_urls: "https://{{ etcd_node_ip }}:{{ etcd_peer_port }}"
+etcd_listen_peer_urls: "https://{{ etcd_node_ip }}:{{ etcd_peer_port }}"
+
+# Client URL (для клиентских подключений)
+etcd_advertise_client_urls: "https://{{ etcd_node_ip }}:{{ etcd_client_port }}"
+etcd_listen_client_urls: "https://{{ etcd_node_ip }}:{{ etcd_client_port }},https://127.0.0.1:{{ etcd_client_port }}"
+
+# Уникальные настройки
+is_ca_node: false
