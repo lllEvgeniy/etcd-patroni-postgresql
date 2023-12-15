@@ -1,0 +1,202 @@
+---
+# Плейбук для тестирования автоматического failover в Patroni кластере
+# noqa: no-handler - В тестовых плейбуках условные задачи это часть логики, а не handlers
+- name: Тестирование failover PostgreSQL кластера
+  hosts: postgresql
+  become: true
+  gather_facts: true
+  tags:
+    - test_failover
+
+  vars:
+    failover_wait_time: 30
+
+  tasks:
+    - name: Определение текущего лидера кластера
+      ansible.builtin.command: >
+        {{ patroni_venv_dir }}/bin/patronictl
+        -c {{ patroni_config_file }}
+        list --format json
+      become_user: postgres
+      register: cluster_status_before
+      changed_when: false
+      run_once: true
+
+    - name: Парсинг информации о лидере
+      ansible.builtin.set_fact:
+        cluster_info: "{{ cluster_status_before.stdout | from_json }}"
+      run_once: true
+
+    - name: Проверка наличия членов в кластере
+      ansible.builtin.fail:
+        msg: |
+          Кластер Patroni не инициализирован или пуст!
+          Статус кластера: {{ cluster_status_before.stdout }}
+
+          Для инициализации кластера необходимо:
+          1. Проверить логи Patroni: journalctl -u patroni -n 100
+          2. Убедиться что PostgreSQL данные доступны
+          3. Проверить подключение к etcd
+      when: cluster_info | length == 0
+      run_once: true
+
+    - name: Определение имени текущего лидера
+      ansible.builtin.set_fact:
+        current_leader: "{{ item.Member }}"
+      loop: "{{ cluster_info }}"
+      when: item.Role == 'Leader'
+      run_once: true
+
+    - name: Проверка наличия лидера
+      ansible.builtin.fail:
+        msg: |
+          В кластере нет лидера!
+          Статус кластера: {{ cluster_status_before.stdout }}
+      when: current_leader is not defined
+      run_once: true
+
+    - name: Вывод информации о текущем лидере
+      ansible.builtin.debug:
+        msg: "Текущий лидер кластера: {{ current_leader }}"
+      run_once: true
+
+    - name: Остановка сервиса Patroni на лидере для тестирования failover
+      ansible.builtin.systemd:
+        name: patroni
+        state: stopped
+      when: inventory_hostname == current_leader
+      register: stop_result
+
+    - name: Ожидание автоматического failover
+      ansible.builtin.pause:
+        seconds: "{{ failover_wait_time }}"
+        prompt: "Ожидание автоматического переключения на реплику ({{ failover_wait_time }} секунд)..."
+      run_once: true
+      when: stop_result is changed
+
+    - name: Проверка статуса кластера после failover
+      ansible.builtin.command: >
+        {{ patroni_venv_dir }}/bin/patronictl
+        -c {{ patroni_config_file }}
+        list
+      become_user: postgres
+      register: cluster_status_after
+      changed_when: false
+      run_once: true
+      when: stop_result is changed
+
+    - name: Вывод статуса кластера после failover
+      ansible.builtin.debug:
+        msg: "{{ cluster_status_after.stdout_lines }}"
+      run_once: true
+      when: stop_result is changed
+
+    - name: Определение нового лидера
+      ansible.builtin.command: >
+        {{ patroni_venv_dir }}/bin/patronictl
+        -c {{ patroni_config_file }}
+        list --format json
+      become_user: postgres
+      register: cluster_status_new
+      changed_when: false
+      run_once: true
+      when: stop_result is changed
+
+    - name: Парсинг информации о новом лидере
+      ansible.builtin.set_fact:
+        cluster_info_new: "{{ cluster_status_new.stdout | from_json }}"
+      run_once: true
+      when: stop_result is changed
+
+    - name: Определение имени нового лидера
+      ansible.builtin.set_fact:
+        new_leader: "{{ item.Member }}"
+      loop: "{{ cluster_info_new | default([]) }}"
+      when:
+        - stop_result is changed
+        - cluster_info_new | default([]) | length > 0
+        - item.Role == 'Leader'
+      run_once: true
+
+    - name: Проверка успешности failover
+      ansible.builtin.assert:
+        that:
+          - new_leader is defined
+          - new_leader != current_leader
+        success_msg: "✓ Failover выполнен успешно! Новый лидер: {{ new_leader }}"
+        fail_msg: "✗ Failover не произошел. Новый лидер не определен. Возможно, в кластере нет других нод или они не готовы."
+      run_once: true
+      when:
+        - stop_result is changed
+        - cluster_info_new | default([]) | length > 0
+
+    - name: Запуск остановленного сервиса Patroni
+      ansible.builtin.systemd:
+        name: patroni
+        state: started
+      when: inventory_hostname == current_leader
+
+    - name: Ожидание восстановления ноды как реплики
+      ansible.builtin.pause:
+        seconds: 20
+        prompt: "Ожидание восстановления бывшего лидера как реплики..."
+      run_once: true
+      when: stop_result is changed
+
+    - name: Финальная проверка статуса кластера
+      ansible.builtin.command: >
+        {{ patroni_venv_dir }}/bin/patronictl
+        -c {{ patroni_config_file }}
+        list
+      become_user: postgres
+      register: cluster_final_status
+      changed_when: false
+      run_once: true
+
+    - name: Вывод финального статуса кластера
+      ansible.builtin.debug:
+        msg: |
+          ================================================
+          ТЕСТ FAILOVER ЗАВЕРШЕН
+          ================================================
+          Предыдущий лидер: {{ current_leader }}
+          Новый лидер: {{ new_leader | default('не определен') }}
+          ================================================
+          Текущий статус кластера:
+          {{ cluster_final_status.stdout }}
+          ================================================
+      run_once: true
+
+- name: ВНИМАНИЕ - Ручной failover (опционально)
+  hosts: postgresql
+  become: true
+  gather_facts: false
+  tags:
+    - manual_failover
+    - never
+
+  tasks:
+    - name: Выполнение ручного переключения на указанную ноду
+      ansible.builtin.command: >
+        {{ patroni_venv_dir }}/bin/patronictl
+        -c {{ patroni_config_file }}
+        switchover
+        --master {{ current_master | default('') }}
+        --candidate {{ target_node }}
+        --force
+      become_user: postgres
+      when: target_node is defined
+      run_once: true
+      changed_when: true
+      vars:
+        current_master: "{{ current_leader | default('') }}"
+
+    - name: Информация об использовании
+      ansible.builtin.debug:
+        msg: |
+          Для выполнения ручного switchover используйте:
+          ansible-playbook -i inventories/dev/hosts playbooks/test-failover.yml \
+            --tags manual_failover \
+            -e "target_node=node2"
+      run_once: true
+      when: target_node is not defined

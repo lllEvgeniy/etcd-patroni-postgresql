@@ -1,0 +1,77 @@
+---
+- name: Развертывание etcd кластера
+  hosts: etcd
+  become: true
+  gather_facts: true
+  tags:
+    - etcd_setup
+
+  tasks:
+    - name: Применение роли etcd
+      ansible.builtin.include_role:
+        name: etcd
+      tags:
+        - etcd_install
+        - etcd_config
+
+    - name: Ожидание запуска etcd (10 секунд)
+      ansible.builtin.pause:
+        seconds: 10
+      run_once: true
+      tags:
+        - etcd_verify
+
+    - name: Проверка статуса сервиса etcd
+      ansible.builtin.systemd:
+        name: etcd
+      register: etcd_service_status
+      tags:
+        - etcd_verify
+
+    - name: Проверка работоспособности etcd
+      ansible.builtin.command: >
+        etcdctl
+        --cacert=/etc/default/etcd/.tls/ca.crt
+        --cert=/etc/default/etcd/.tls/etcd-client.crt
+        --key=/etc/default/etcd/.tls/etcd-client.key
+        --endpoints=https://{{ ansible_host }}:2379
+        endpoint health
+      register: etcd_health
+      changed_when: false
+      failed_when: "'is healthy' not in etcd_health.stdout"
+      tags:
+        - etcd_verify
+
+    - name: Проверка списка членов кластера
+      ansible.builtin.command: >
+        etcdctl
+        --cacert=/etc/default/etcd/.tls/ca.crt
+        --cert=/etc/default/etcd/.tls/etcd-client.crt
+        --key=/etc/default/etcd/.tls/etcd-client.key
+        --endpoints=https://{{ ansible_host }}:2379
+        member list
+      register: etcd_members
+      changed_when: false
+      run_once: true
+      tags:
+        - etcd_verify
+
+    - name: Вывод результата проверки здоровья etcd
+      ansible.builtin.debug:
+        msg: "{{ etcd_health.stdout }}"
+      tags:
+        - etcd_verify
+
+    - name: Вывод списка членов кластера
+      ansible.builtin.debug:
+        msg: "{{ etcd_members.stdout }}"
+      run_once: true
+      tags:
+        - etcd_verify
+
+  handlers:
+    - name: Перезапуск etcd
+      ansible.builtin.systemd:
+        name: etcd
+        state: restarted
+        daemon_reload: true

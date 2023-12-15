@@ -1,0 +1,84 @@
+---
+- name: Развертывание Patroni
+  hosts: postgresql
+  become: true
+  gather_facts: true
+  tags:
+    - patroni_setup
+
+  tasks:
+    - name: Применение роли patroni
+      ansible.builtin.include_role:
+        name: patroni
+      tags:
+        - patroni_install
+        - patroni_config
+
+    - name: Ожидание запуска Patroni (30 секунд)
+      ansible.builtin.pause:
+        seconds: 30
+      run_once: true
+      tags:
+        - patroni_verify
+
+    - name: Проверка статуса сервиса Patroni
+      ansible.builtin.systemd:
+        name: patroni
+      register: patroni_service_status
+      tags:
+        - patroni_verify
+
+    - name: Проверка REST API Patroni
+      ansible.builtin.uri:
+        url: "http://{{ ansible_host }}:8008/health"
+        method: GET
+        status_code: 200
+        user: "{{ patroni_restapi_auth_username }}"
+        password: "{{ patroni_restapi_auth_password }}"
+        force_basic_auth: true
+      register: patroni_health
+      failed_when: false
+      tags:
+        - patroni_verify
+
+    - name: Проверка статуса кластера через patronictl
+      ansible.builtin.command: >
+        {{ patroni_venv_dir }}/bin/patronictl
+        -c {{ patroni_config_file }}
+        list
+      become_user: postgres
+      register: patroni_cluster_status
+      changed_when: false
+      run_once: true
+      failed_when: false
+      tags:
+        - patroni_verify
+
+    - name: Вывод статуса сервиса Patroni
+      ansible.builtin.debug:
+        msg: "Статус Patroni на {{ inventory_hostname }}: {{ patroni_service_status.status.ActiveState }}"
+      tags:
+        - patroni_verify
+
+    - name: Вывод результата проверки здоровья Patroni
+      ansible.builtin.debug:
+        msg: "Health check: {{ patroni_health.status | default('недоступен') }}"
+      tags:
+        - patroni_verify
+
+    - name: Вывод статуса кластера
+      ansible.builtin.debug:
+        msg: "{{ patroni_cluster_status.stdout_lines | default(['Статус кластера недоступен']) }}"
+      run_once: true
+      tags:
+        - patroni_verify
+
+  handlers:
+    - name: Перезагрузка systemd daemon
+      ansible.builtin.systemd:
+        daemon_reload: true
+
+    - name: Перезапуск сервиса Patroni
+      ansible.builtin.systemd:
+        name: patroni
+        state: restarted

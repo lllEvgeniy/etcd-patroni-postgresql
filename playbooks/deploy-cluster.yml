@@ -1,0 +1,156 @@
+---
+- name: Развертывание PostgreSQL кластера с Patroni и etcd
+  hosts: all
+  gather_facts: true
+  become: true
+
+  tasks:
+    - name: Вывод информации о начале развертывания
+      ansible.builtin.debug:
+        msg: |
+          ================================================
+          Начало развертывания PostgreSQL кластера
+          ================================================
+          Этап 0: Настройка DNS и сети
+          Этап 1: Развертывание etcd кластера
+          Этап 2: Развертывание PostgreSQL
+          Этап 3: Развертывание Patroni
+          ================================================
+      run_once: true
+      tags:
+        - always
+
+# ================================================
+# ЭТАП 0: Настройка DNS и /etc/hosts
+# ================================================
+- name: ЭТАП 0 - Настройка DNS и хост-файлов
+  hosts: all
+  gather_facts: true
+  become: true
+  tags:
+    - network_setup
+    - full_deploy
+
+  tasks:
+    - name: Создание записей /etc/hosts для кластера
+      ansible.builtin.blockinfile:
+        path: /etc/hosts
+        block: |
+          # ================================================
+          # etcd Cluster Hosts
+          # ================================================
+          185.246.222.200  etcd1
+          185.246.222.205  etcd2
+          185.246.222.203  etcd3
+
+          # ================================================
+          # PostgreSQL/Patroni Cluster Hosts
+          # ================================================
+          185.246.222.200  node1
+          185.246.222.205  node2
+        marker: "# {mark} ANSIBLE MANAGED BLOCK - Cluster Hosts"
+        create: false
+
+    - name: Проверка DNS резолюции для etcd хостов
+      ansible.builtin.command: getent hosts {{ item }}
+      loop:
+        - etcd1
+        - etcd2
+        - etcd3
+      changed_when: false
+      register: dns_check
+
+    - name: Вывод результатов проверки DNS
+      ansible.builtin.debug:
+        msg: "DNS резолюция успешна для всех etcd хостов"
+      run_once: true
+      when: dns_check is succeeded
+
+# ================================================
+# ЭТАП 1: Развертывание etcd кластера
+# ================================================
+- name: ЭТАП 1 - Развертывание etcd кластера
+  ansible.builtin.import_playbook: deploy-etcd.yml
+  tags:
+    - etcd_setup
+    - full_deploy
+
+# ================================================
+# ЭТАП 2: Развертывание PostgreSQL
+# ================================================
+- name: ЭТАП 2 - Развертывание PostgreSQL
+  ansible.builtin.import_playbook: deploy-postgresql.yml
+  tags:
+    - db_setup
+    - full_deploy
+
+# ================================================
+# ЭТАП 3: Развертывание Patroni
+# ================================================
+- name: ЭТАП 3 - Развертывание Patroni
+  ansible.builtin.import_playbook: deploy-patroni.yml
+  tags:
+    - patroni_setup
+    - full_deploy
+
+# ================================================
+# ЭТАП 4: Финальные проверки
+# ================================================
+- name: ЭТАП 4 - Базовая проверка работоспособности кластера
+  hosts: postgresql
+  become: true
+  gather_facts: false
+  tags:
+    - verify
+    - full_deploy
+
+  tasks:
+    - name: Ожидание стабилизации кластера (30 секунд)
+      ansible.builtin.pause:
+        seconds: 30
+      run_once: true
+
+    - name: Проверка статуса кластера Patroni
+      ansible.builtin.command: >
+        {{ patroni_venv_dir }}/bin/patronictl
+        -c {{ patroni_config_file }}
+        list
+      become_user: postgres
+      register: final_cluster_status
+      changed_when: false
+      run_once: true
+      retries: 3
+      delay: 10
+      until: final_cluster_status.rc == 0
+
+    - name: Проверка наличия лидера в кластере
+      ansible.builtin.command: >
+        {{ patroni_venv_dir }}/bin/patronictl
+        -c {{ patroni_config_file }}
+        list --format json
+      become_user: postgres
+      register: cluster_json
+      changed_when: false
+      run_once: true
+
+    - name: Проверка наличия лидера
+      ansible.builtin.assert:
+        that:
+          - cluster_json.stdout | from_json | selectattr('Role', 'equalto', 'Leader') | list | length > 0
+        fail_msg: "КРИТИЧНО: В кластере нет лидера!"
+        success_msg: "✓ Лидер кластера найден"
+      run_once: true
+
+    - name: Финальное сообщение об успешном развертывании
+      ansible.builtin.debug:
+        msg: |
+          ================================================
+          ✓ Развертывание PostgreSQL кластера завершено!
+          ================================================
+          {{ final_cluster_status.stdout }}
+          ================================================
+          Для полной проверки запустите:
+          ansible-playbook -i inventories/dev/hosts playbooks/verify-cluster.yml
+          ================================================
+      run_once: true
+      when: final_cluster_status.rc == 0

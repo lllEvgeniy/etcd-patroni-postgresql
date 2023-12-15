@@ -1,0 +1,49 @@
+---
+- name: Развертывание PostgreSQL
+  hosts: postgresql
+  become: true
+  gather_facts: true
+  tags:
+    - db_setup
+
+  tasks:
+    - name: Применение роли postgresql
+      ansible.builtin.include_role:
+        name: postgresql
+      tags:
+        - postgresql_install
+        - postgresql_config
+
+    - name: Проверка установки PostgreSQL
+      ansible.builtin.command: psql --version
+      become_user: postgres
+      register: pg_version
+      changed_when: false
+      tags:
+        - postgresql_verify
+
+    - name: Проверка директории данных PostgreSQL
+      ansible.builtin.stat:
+        path: "{{ postgresql_data_dir }}"
+      register: pg_data_dir
+      tags:
+        - postgresql_verify
+
+    - name: Вывод версии PostgreSQL
+      ansible.builtin.debug:
+        msg: "Установлена версия: {{ pg_version.stdout }}"
+      tags:
+        - postgresql_verify
+
+    - name: Вывод информации о директории данных
+      ansible.builtin.debug:
+        msg: "Директория данных {{ postgresql_data_dir }}: {{ 'существует' if pg_data_dir.stat.exists else 'не существует' }}"
+      tags:
+        - postgresql_verify
+
+  handlers:
+    - name: Перезапуск PostgreSQL
+      ansible.builtin.systemd:
+        name: "postgresql@{{ postgresql_major_version }}-main"
+        state: restarted
+        daemon_reload: true

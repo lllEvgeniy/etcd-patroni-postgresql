@@ -1,0 +1,216 @@
+---
+# Плейбук для полной проверки работоспособности кластера
+# noqa: no-handler - В тестовых плейбуках условные задачи это часть логики, а не handlers
+- name: Проверка работоспособности etcd кластера
+  hosts: etcd
+  become: true
+  gather_facts: true
+  tags:
+    - verify
+    - verify_etcd
+
+  tasks:
+    - name: Проверка работоспособности etcd endpoint
+      ansible.builtin.command: >
+        etcdctl
+        --cacert=/etc/default/etcd/.tls/ca.crt
+        --cert=/etc/default/etcd/.tls/etcd-client.crt
+        --key=/etc/default/etcd/.tls/etcd-client.key
+        --endpoints=https://{{ ansible_host }}:2379
+        endpoint health
+      register: etcd_health_check
+      changed_when: false
+
+    - name: Вывод статуса здоровья etcd
+      ansible.builtin.debug:
+        msg: "{{ etcd_health_check.stdout }}"
+
+    - name: Проверка списка членов кластера etcd
+      ansible.builtin.command: >
+        etcdctl
+        --cacert=/etc/default/etcd/.tls/ca.crt
+        --cert=/etc/default/etcd/.tls/etcd-client.crt
+        --key=/etc/default/etcd/.tls/etcd-client.key
+        --endpoints=https://{{ ansible_host }}:2379
+        member list -w table
+      register: etcd_members_list
+      changed_when: false
+      run_once: true
+
+    - name: Вывод списка членов etcd кластера
+      ansible.builtin.debug:
+        msg: "{{ etcd_members_list.stdout_lines }}"
+      run_once: true
+
+    - name: Проверка статуса etcd endpoint
+      ansible.builtin.command: >
+        etcdctl
+        --cacert=/etc/default/etcd/.tls/ca.crt
+        --cert=/etc/default/etcd/.tls/etcd-client.crt
+        --key=/etc/default/etcd/.tls/etcd-client.key
+        --endpoints=https://{{ ansible_host }}:2379
+        endpoint status -w table
+      register: etcd_status
+      changed_when: false
+      run_once: true
+
+    - name: Вывод статуса etcd
+      ansible.builtin.debug:
+        msg: "{{ etcd_status.stdout_lines }}"
+      run_once: true
+
+- name: Проверка работоспособности PostgreSQL и Patroni
+  hosts: postgresql
+  become: true
+  gather_facts: true
+  tags:
+    - verify
+    - verify_patroni
+
+  tasks:
+    - name: Проверка статуса сервиса Patroni
+      ansible.builtin.systemd:
+        name: patroni
+      register: patroni_service
+
+    - name: Вывод статуса сервиса Patroni
+      ansible.builtin.debug:
+        msg: "Patroni на {{ inventory_hostname }}: {{ patroni_service.status.ActiveState }}"
+
+    - name: Проверка REST API Patroni
+      ansible.builtin.uri:
+        url: "http://{{ ansible_host }}:8008/patroni"
+        method: GET
+        status_code: 200
+        user: "{{ patroni_restapi_auth_username }}"
+        password: "{{ patroni_restapi_auth_password }}"
+        force_basic_auth: true
+        return_content: true
+      register: patroni_api_response
+      failed_when: false
+
+    - name: Вывод информации из REST API
+      ansible.builtin.debug:
+        msg: "{{ patroni_api_response.json | default('API недоступен') }}"
+
+    - name: Проверка статуса кластера Patroni через patronictl
+      ansible.builtin.command: >
+        {{ patroni_venv_dir }}/bin/patronictl
+        -c {{ patroni_config_file }}
+        list
+      become_user: postgres
+      register: patroni_list
+      changed_when: false
+      run_once: true
+
+    - name: Вывод статуса кластера Patroni
+      ansible.builtin.debug:
+        msg: "{{ patroni_list.stdout_lines }}"
+      run_once: true
+
+    - name: Проверка репликации PostgreSQL
+      ansible.builtin.shell: |
+        set -o pipefail
+        {{ patroni_venv_dir }}/bin/psql -U {{ postgresql_superuser }} -d postgres -c "SELECT client_addr, state, sync_state FROM pg_stat_replication;"
+      args:
+        executable: /bin/bash
+      become_user: postgres
+      environment:
+        PGPASSWORD: "{{ postgresql_superuser_password }}"
+      register: replication_status
+      changed_when: false
+      failed_when: false
+      run_once: true
+
+    - name: Вывод статуса репликации
+      ansible.builtin.debug:
+        msg: "{{ replication_status.stdout_lines | default(['Нет активной репликации или нода не является мастером']) }}"
+      run_once: true
+
+    - name: Проверка подключения к PostgreSQL
+      ansible.builtin.shell: |
+        set -o pipefail
+        psql -h {{ ansible_host }} -p {{ postgresql_port | default(5432) }} -U {{ postgresql_superuser }} -d postgres -c "SELECT version();"
+      args:
+        executable: /bin/bash
+      become_user: postgres
+      environment:
+        PGPASSWORD: "{{ postgresql_superuser_password }}"
+      register: pg_version_check
+      changed_when: false
+      failed_when: false
+
+    - name: Вывод версии PostgreSQL
+      ansible.builtin.debug:
+        msg: "{{ pg_version_check.stdout_lines | default(['PostgreSQL недоступен или не запущен']) }}"
+
+    - name: Проверка метода хеширования пароля replicator
+      ansible.builtin.shell: |
+        set -o pipefail
+        psql -U postgres -t -c "
+          SELECT CASE
+            WHEN rolpassword LIKE 'md5%' THEN 'MD5'
+            WHEN rolpassword LIKE 'SCRAM-SHA-256%' THEN 'SCRAM-SHA-256'
+            ELSE 'UNKNOWN'
+          END as password_method
+          FROM pg_authid
+          WHERE rolname = '{{ postgresql_replication_user | default("replicator") }}';
+        " | xargs
+      args:
+        executable: /bin/bash
+      become_user: postgres
+      register: replicator_password_method
+      changed_when: false
+      failed_when: false
+      run_once: true
+
+    - name: Проверка настройки password_encryption
+      ansible.builtin.shell: |
+        set -o pipefail
+        psql -U postgres -t -c "SHOW password_encryption;" | xargs
+      args:
+        executable: /bin/bash
+      become_user: postgres
+      register: password_encryption_setting
+      changed_when: false
+      failed_when: false
+      run_once: true
+
+    - name: Вывод информации о безопасности
+      ansible.builtin.debug:
+        msg: |
+          ================================================
+          ПРОВЕРКА БЕЗОПАСНОСТИ
+          ================================================
+          password_encryption: {{ password_encryption_setting.stdout | default('не проверено') }}
+          Метод хеширования replicator: {{ replicator_password_method.stdout | default('не проверено') }}
+          {% if replicator_password_method.stdout | default('') == 'SCRAM-SHA-256' %}
+          ✓ Безопасность: SCRAM-SHA-256 настроен правильно!
+          {% elif replicator_password_method.stdout | default('') == 'MD5' %}
+          ⚠ ВНИМАНИЕ: replicator использует MD5! Необходимо пересоздать пользователя с SCRAM-SHA-256
+          {% endif %}
+          ================================================
+      run_once: true
+
+- name: Финальный отчет о состоянии кластера
+  hosts: localhost
+  gather_facts: false
+  tags:
+    - verify
+    - verify_report
+
+  tasks:
+    - name: Вывод финального отчета
+      ansible.builtin.debug:
+        msg: |
+          ================================================
+          ПРОВЕРКА КЛАСТЕРА ЗАВЕРШЕНА
+          ================================================
+          ✓ etcd кластер проверен
+          ✓ Patroni кластер проверен
+          ✓ PostgreSQL проверен
+          ✓ Репликация проверена
+          ✓ Безопасность проверена
+          ================================================
+          Для детальной информации см. вывод выше
+          ================================================
