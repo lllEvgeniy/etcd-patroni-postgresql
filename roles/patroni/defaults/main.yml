@@ -1,0 +1,115 @@
+---
+# defaults file for patroni
+
+# Версия Patroni
+patroni_version: "3.2.2"
+
+# Директории
+patroni_install_dir: "/opt/patroni"
+patroni_config_dir: "/etc/patroni"
+patroni_config_file: "/etc/patroni/config.yml"
+patroni_log_dir: "/var/log/patroni"
+patroni_certs_dir: "/etc/patroni/certs"
+
+# Python окружение
+patroni_python_version: "3.12"
+patroni_venv_dir: "{{ patroni_install_dir }}/venv"
+patroni_python_packages_dir: "{{ patroni_install_dir }}/packages"
+
+# Параметры кластера
+patroni_scope: "postgres-cluster"
+patroni_namespace: "/service/"
+patroni_node_name: "{{ inventory_hostname }}"
+
+# Настройки REST API
+patroni_restapi_listen: "0.0.0.0:8008"
+patroni_restapi_connect_address: "{{ ansible_host }}:8008"
+patroni_restapi_auth_username: "patroni"
+patroni_restapi_auth_password: "patroni_api_password"  # TODO: использовать vault
+
+# Настройки для patronictl
+patroni_ctl_insecure: false
+
+# Подключение к etcd
+patroni_etcd_protocol: "https"
+patroni_etcd_hosts:
+  - "{{ groups['etcd'][0] }}:2379"
+  - "{{ groups['etcd'][1] }}:2379"
+  - "{{ groups['etcd'][2] }}:2379"
+patroni_etcd_cacert: "{{ patroni_certs_dir }}/ca.crt"
+patroni_etcd_cert: "{{ patroni_certs_dir }}/etcd-client.crt"
+patroni_etcd_key: "{{ patroni_certs_dir }}/etcd-client.key"
+
+# Путь к директории сертификатов etcd на удаленных хостах
+patroni_etcd_tls_source_dir: "/etc/default/etcd/.tls"
+
+# TLS сертификаты (пути на удаленных хостах)
+patroni_tls_ca_file: "{{ patroni_certs_dir }}/ca.crt"
+patroni_tls_cert_file: "{{ patroni_certs_dir }}/patroni-{{ inventory_hostname }}.crt"
+patroni_tls_key_file: "{{ patroni_certs_dir }}/patroni-{{ inventory_hostname }}.key"
+
+# Настройки PostgreSQL из группы postgresql
+patroni_postgresql_data_dir: "{{ postgresql_data_dir | default('/data/16') }}"
+patroni_postgresql_bin_dir: "/usr/lib/postgresql/12/bin"  # Определяется динамически
+patroni_postgresql_config_dir: "{{ postgresql_config_dir | default('/data/16') }}"
+patroni_postgresql_pgpass: "/home/postgres/.pgpass"
+patroni_postgresql_listen: "0.0.0.0:{{ postgresql_port | default(5432) }}"
+patroni_postgresql_connect_address: "{{ ansible_host }}:{{ postgresql_port | default(5432) }}"
+
+# Пользователи PostgreSQL
+patroni_postgresql_superuser: "{{ postgresql_superuser | default('postgres') }}"
+patroni_postgresql_superuser_password: "{{ postgresql_superuser_password }}"
+patroni_postgresql_replication_user: "{{ postgresql_replication_user | default('replicator') }}"
+patroni_postgresql_replication_password: "{{ postgresql_replication_password }}"
+
+# Bootstrap конфигурация
+patroni_bootstrap_dcs_ttl: 30
+patroni_bootstrap_dcs_loop_wait: 10
+patroni_bootstrap_dcs_retry_timeout: 10
+patroni_bootstrap_dcs_maximum_lag_on_failover: 1048576
+patroni_bootstrap_dcs_postgresql_use_pg_rewind: true
+patroni_bootstrap_dcs_postgresql_use_slots: true
+
+# Параметры для инициализации кластера
+patroni_bootstrap_initdb:
+  - encoding: UTF8
+  - data-checksums: true
+  - locale: en_US.UTF-8
+  - auth-host: scram-sha-256
+  - auth-local: peer
+
+# Параметры PostgreSQL для bootstrap
+patroni_bootstrap_postgresql_parameters:
+  max_connections: 100
+  shared_buffers: "512MB"
+  effective_cache_size: "1GB"
+  maintenance_work_mem: "256MB"
+  wal_level: "replica"
+  max_wal_senders: 10
+  max_replication_slots: 10
+  hot_standby: "on"
+  wal_keep_segments: 32  # 32 * 16MB = 512MB (для PostgreSQL 12)
+  logging_collector: "on"
+  log_directory: "/data/log"
+  log_filename: "postgresql-%Y-%m-%d.log"
+  password_encryption: "scram-sha-256"  # Критично для безопасности репликации!
+
+# pg_hba записи для bootstrap
+patroni_bootstrap_pg_hba:
+  - local all all peer
+  - host all all 127.0.0.1/32 scram-sha-256
+  - host all all 0.0.0.0/0 md5
+  - host replication {{ postgresql_replication_user | default('replicator') }} 127.0.0.1/32 scram-sha-256
+  - host replication {{ postgresql_replication_user | default('replicator') }} 185.246.222.0/24 scram-sha-256
+  - host replication {{ postgresql_replication_user | default('replicator') }} 0.0.0.0/0 md5
+
+# Теги для ноды
+patroni_tags:
+  nofailover: false
+  noloadbalance: false
+  clonefrom: false
+  nosync: false
+
+# Systemd настройки
+patroni_service_enabled: true
+patroni_service_state: started

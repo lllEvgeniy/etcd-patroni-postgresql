@@ -1,0 +1,28 @@
+---
+# handlers file for patroni
+
+- name: Перезагрузка systemd daemon
+  ansible.builtin.systemd:
+    daemon_reload: true
+  listen: Перезагрузка systemd daemon
+
+- name: Перезапуск сервиса Patroni
+  ansible.builtin.systemd:
+    name: patroni
+    state: restarted
+  listen: Перезапуск сервиса Patroni
+
+- name: Проверка статуса кластера Patroni
+  ansible.builtin.command:
+    cmd: "{{ patroni_venv_dir }}/bin/patronictl -c {{ patroni_config_file }} list"
+  register: patroni_cluster_status
+  changed_when: false
+  failed_when: false
+  become_user: postgres
+  listen: Проверка статуса кластера Patroni
+
+- name: Вывод статуса кластера
+  ansible.builtin.debug:
+    var: patroni_cluster_status.stdout_lines
+  when: patroni_cluster_status is defined
+  listen: Проверка статуса кластера Patroni

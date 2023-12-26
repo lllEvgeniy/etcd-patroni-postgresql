@@ -1,0 +1,10 @@
+---
+# handlers file for postgresql
+
+- name: Перезапуск PostgreSQL
+  ansible.builtin.debug:
+    msg: >
+      PostgreSQL управляется Patroni, поэтому перезапуск должен выполняться
+      через Patroni (patronictl restart или через REST API).
+      Этот handler создан для совместимости, но не должен использоваться напрямую.
+  when: false

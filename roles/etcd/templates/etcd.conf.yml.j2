@@ -1,0 +1,26 @@
+name: {{ inventory_hostname }}
+data-dir: {{ etcd_data_dir }}
+listen-peer-urls: https://0.0.0.0:{{ etcd_peer_port }}
+listen-client-urls: https://0.0.0.0:{{ etcd_client_port }}
+advertise-client-urls: https://{{ inventory_hostname }}:{{ etcd_client_port }}
+initial-advertise-peer-urls: https://{{ inventory_hostname }}:{{ etcd_peer_port }}
+initial-cluster-token: {{ etcd_cluster_token }}
+initial-cluster: {% for node in etcd_cluster_nodes %}{{ node.name }}=https://{{ node.name }}:{{ etcd_peer_port }}{% if not loop.last %},{% endif %}{% endfor %}
+
+initial-cluster-state: {{ etcd_initial_cluster_state }}
+election-timeout: {{ etcd_election_timeout }}
+heartbeat-interval: {{ etcd_heartbeat_interval }}
+
+{% if etcd_tls_enabled | default(true) %}
+client-transport-security:
+  cert-file: {{ etcd_cert_file }}
+  key-file: {{ etcd_key_file }}
+  client-cert-auth: {{ etcd_client_cert_auth | default(true) | lower }}
+  trusted-ca-file: {{ etcd_ca_cert }}
+
+peer-transport-security:
+  cert-file: {{ etcd_cert_file }}
+  key-file: {{ etcd_key_file }}
+  client-cert-auth: {{ etcd_peer_cert_auth | default(true) | lower }}
+  trusted-ca-file: {{ etcd_ca_cert }}
+{% endif %}

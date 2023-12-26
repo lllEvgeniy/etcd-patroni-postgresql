@@ -1,0 +1,197 @@
+---
+# tasks file for postgresql
+
+# ========================================
+# Подготовка окружения
+# ========================================
+- name: Создание группы postgres
+  ansible.builtin.group:
+    name: "{{ postgresql_group }}"
+    system: true
+    state: present
+
+- name: Создание пользователя postgres
+  ansible.builtin.user:
+    name: "{{ postgresql_user }}"
+    group: "{{ postgresql_group }}"
+    system: true
+    shell: "{{ postgresql_shell }}"
+    home: "{{ postgresql_home_dir }}"
+    create_home: false  # Создаем директорию вручную для контроля прав
+    state: present
+
+- name: Создание необходимых директорий
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ postgresql_user }}"
+    group: "{{ postgresql_group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: "{{ postgresql_home_dir }}", mode: '0700' }  # 0700 для безопасности .pgpass
+    - { path: "{{ postgresql_data_dir }}", mode: '0700' }
+    - { path: "{{ postgresql_log_dir }}", mode: '0755' }
+    - { path: "{{ postgresql_socket_dir }}", mode: '0755' }
+
+# ========================================
+# Установка PostgreSQL
+# ========================================
+- name: Ожидание освобождения apt lock (unattended-upgrades)
+  ansible.builtin.shell: |
+    set -o pipefail
+    while fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1 || \
+          fuser /var/lib/dpkg/lock >/dev/null 2>&1 || \
+          fuser /var/lib/apt/lists/lock >/dev/null 2>&1; do
+      echo "Ожидание освобождения apt lock..."
+      sleep 5
+    done
+    echo "apt lock свободен"
+  args:
+    executable: /bin/bash
+  when: ansible_os_family == 'Debian'
+  changed_when: false
+
+- name: Обновление кэша пакетов (Debian/Ubuntu)
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 3600
+  when: ansible_os_family == 'Debian'
+  register: apt_update_result
+  retries: 3
+  delay: 10
+  until: apt_update_result is succeeded
+
+- name: Установка PostgreSQL (Debian/Ubuntu)
+  ansible.builtin.apt:
+    name:
+      - postgresql
+      - postgresql-contrib
+    state: present
+  when: ansible_os_family == 'Debian'
+  register: apt_install_result
+  retries: 5
+  delay: 10
+  until: apt_install_result is succeeded
+
+- name: Установка PostgreSQL (RedHat/CentOS)
+  ansible.builtin.yum:
+    name:
+      - "postgresql{{ postgresql_version }}-server"
+      - "postgresql{{ postgresql_version }}-contrib"
+    state: present
+  when: ansible_os_family == 'RedHat'
+
+- name: Определение установленной версии PostgreSQL
+  ansible.builtin.shell:
+    cmd: |
+      set -o pipefail
+      psql --version | awk '{print $3}' | cut -d'.' -f1
+    executable: /bin/bash
+  register: pg_version_output
+  changed_when: false
+
+- name: Установка фактов о версии PostgreSQL
+  ansible.builtin.set_fact:
+    pg_installed_version: "{{ pg_version_output.stdout }}"
+    pg_bin_dir: "/usr/lib/postgresql/{{ pg_version_output.stdout }}/bin"
+  when: ansible_os_family == 'Debian'
+
+- name: Установка фактов о версии PostgreSQL (RedHat)
+  ansible.builtin.set_fact:
+    pg_installed_version: "{{ postgresql_version }}"
+    pg_bin_dir: "/usr/pgsql-{{ postgresql_version }}/bin"
+  when: ansible_os_family == 'RedHat'
+
+- name: Остановка и отключение стандартного сервиса PostgreSQL
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    state: stopped
+    enabled: false
+  loop:
+    - postgresql
+    - "postgresql@{{ pg_installed_version }}-main"
+  failed_when: false
+  when: ansible_os_family == 'Debian'
+
+# ========================================
+# Конфигурация PostgreSQL (только если НЕ управляется Patroni)
+# ========================================
+- name: Копирование конфигурационных файлов
+  ansible.builtin.template:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    owner: "{{ postgresql_user }}"
+    group: "{{ postgresql_group }}"
+    mode: "{{ item.mode }}"
+    backup: true
+  loop:
+    - { src: 'postgresql.conf.j2', dest: '{{ postgresql_config_dir }}/postgresql.conf', mode: '0644' }
+    - { src: 'pg_hba.conf.j2', dest: '{{ postgresql_config_dir }}/pg_hba.conf', mode: '0640' }
+  when: not (patroni_managed | default(false))
+
+- name: Проверка инициализации БД
+  ansible.builtin.stat:
+    path: "{{ postgresql_data_dir }}/PG_VERSION"
+  register: pg_initialized
+
+# ========================================
+# Инициализация БД
+# ========================================
+- name: Инициализация PostgreSQL
+  when:
+    - not pg_initialized.stat.exists
+    - not (patroni_managed | default(false))
+  block:
+    - name: Очистка директории данных
+      ansible.builtin.file:
+        path: "{{ postgresql_data_dir }}"
+        state: absent
+
+    - name: Создание директории данных
+      ansible.builtin.file:
+        path: "{{ postgresql_data_dir }}"
+        state: directory
+        owner: "{{ postgresql_user }}"
+        group: "{{ postgresql_group }}"
+        mode: '0700'
+
+    - name: Создание файла с паролем для initdb
+      ansible.builtin.copy:
+        content: "{{ postgresql_superuser_password }}"
+        dest: "{{ postgresql_home_dir }}/.pgpass_init"
+        owner: "{{ postgresql_user }}"
+        group: "{{ postgresql_group }}"
+        mode: '0600'
+      no_log: true
+
+    - name: Инициализация кластера PostgreSQL
+      ansible.builtin.command:
+        cmd: >
+          {{ pg_bin_dir }}/initdb
+          -D {{ postgresql_data_dir }}
+          --encoding=UTF8
+          --data-checksums
+          --username={{ postgresql_superuser }}
+          --pwfile={{ postgresql_home_dir }}/.pgpass_init
+          --auth-local=peer
+          --auth-host=scram-sha-256
+      become_user: "{{ postgresql_user }}"
+      args:
+        creates: "{{ postgresql_data_dir }}/PG_VERSION"
+      no_log: true
+
+    - name: Удаление файла с паролем
+      ansible.builtin.file:
+        path: "{{ postgresql_home_dir }}/.pgpass_init"
+        state: absent
+
+    - name: Копирование конфигурационных файлов после инициализации
+      ansible.builtin.template:
+        src: "{{ item.src }}"
+        dest: "{{ item.dest }}"
+        owner: "{{ postgresql_user }}"
+        group: "{{ postgresql_group }}"
+        mode: "{{ item.mode }}"
+      loop:
+        - { src: 'postgresql.conf.j2', dest: '{{ postgresql_data_dir }}/postgresql.conf', mode: '0644' }
+        - { src: 'pg_hba.conf.j2', dest: '{{ postgresql_data_dir }}/pg_hba.conf', mode: '0640' }

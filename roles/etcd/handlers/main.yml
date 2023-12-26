@@ -1,0 +1,24 @@
+---
+# handlers file for etcd
+
+- name: Reload systemd
+  ansible.builtin.systemd:
+    daemon_reload: true
+
+- name: Restart etcd
+  ansible.builtin.systemd:
+    name: "{{ etcd_service_name }}"
+    state: restarted
+
+- name: Check etcd cluster status
+  ansible.builtin.command:
+    cmd: >
+      etcdctl
+      --cacert={{ etcd_ca_cert }}
+      --cert={{ etcd_cert_file }}
+      --key={{ etcd_key_file }}
+      --endpoints=https://{{ ansible_host }}:{{ etcd_client_port }}
+      endpoint health
+  register: etcd_cluster_check
+  changed_when: false
+  failed_when: false

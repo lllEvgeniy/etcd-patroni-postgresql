@@ -1,0 +1,548 @@
+---
+# tasks file for etcd
+
+- name: Создание системной группы etcd
+  ansible.builtin.group:
+    name: "{{ etcd_group }}"
+    system: true
+  tags:
+    - etcd_setup
+    - etcd_install
+
+- name: Создание системного пользователя etcd
+  ansible.builtin.user:
+    name: "{{ etcd_user }}"
+    group: "{{ etcd_group }}"
+    system: true
+    shell: "{{ etcd_shell }}"
+    create_home: false
+  tags:
+    - etcd_setup
+    - etcd_install
+
+- name: Создание директории для данных etcd
+  ansible.builtin.file:
+    path: "{{ etcd_data_dir }}"
+    state: directory
+    owner: "{{ etcd_user }}"
+    group: "{{ etcd_group }}"
+    mode: '0755'
+  tags:
+    - etcd_setup
+    - etcd_install
+
+- name: Создание директории для конфигурации etcd
+  ansible.builtin.file:
+    path: "{{ etcd_config_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  tags:
+    - etcd_setup
+    - etcd_install
+
+- name: Создание директории для TLS сертификатов
+  ansible.builtin.file:
+    path: "{{ etcd_tls_dir }}"
+    state: directory
+    owner: "{{ etcd_user }}"
+    group: "{{ etcd_group }}"
+    mode: '0755'
+  tags:
+    - etcd_setup
+    - etcd_certs
+    - etcd_install
+
+- name: Создание временной директории для скачивания
+  ansible.builtin.file:
+    path: "/tmp/etcd-install"
+    state: directory
+    mode: '0755'
+  tags:
+    - etcd_setup
+    - etcd_install
+
+- name: Скачивание архива etcd
+  ansible.builtin.get_url:
+    url: "{{ etcd_download_url }}"
+    dest: "/tmp/etcd-install/{{ etcd_archive_name }}"
+    mode: '0644'
+    timeout: 300
+  tags:
+    - etcd_setup
+    - etcd_install
+
+- name: Распаковка архива etcd
+  ansible.builtin.unarchive:
+    src: "/tmp/etcd-install/{{ etcd_archive_name }}"
+    dest: "/tmp/etcd-install"
+    remote_src: true
+    creates: "/tmp/etcd-install/etcd-{{ etcd_version }}-linux-amd64/etcd"
+  tags:
+    - etcd_setup
+    - etcd_install
+
+- name: Копирование бинарного файла etcd
+  ansible.builtin.copy:
+    src: "/tmp/etcd-install/etcd-{{ etcd_version }}-linux-amd64/etcd"
+    dest: "{{ etcd_binary_dir }}/etcd"
+    mode: '0755'
+    remote_src: true
+  tags:
+    - etcd_setup
+    - etcd_install
+
+- name: Копирование бинарного файла etcdctl
+  ansible.builtin.copy:
+    src: "/tmp/etcd-install/etcd-{{ etcd_version }}-linux-amd64/etcdctl"
+    dest: "{{ etcd_binary_dir }}/etcdctl"
+    mode: '0755'
+    remote_src: true
+  tags:
+    - etcd_setup
+    - etcd_install
+
+- name: Удаление временной директории
+  ansible.builtin.file:
+    path: "/tmp/etcd-install"
+    state: absent
+  tags:
+    - etcd_setup
+    - etcd_install
+
+- name: Проверка установки etcd
+  ansible.builtin.command:
+    cmd: etcd --version
+  register: etcd_version_check
+  changed_when: false
+  tags:
+    - etcd_setup
+    - etcd_install
+
+- name: Вывод версии etcd
+  ansible.builtin.debug:
+    msg: "Установлена версия: {{ etcd_version_check.stdout }}"
+  tags:
+    - etcd_setup
+    - etcd_install
+
+# Генерация TLS сертификатов
+- name: Проверка наличия openssl
+  ansible.builtin.command:
+    cmd: which openssl
+  register: openssl_check
+  changed_when: false
+  failed_when: false
+  tags:
+    - etcd_setup
+    - etcd_certs
+
+- name: Установка openssl (если отсутствует)
+  ansible.builtin.package:
+    name: openssl
+    state: present
+  when: openssl_check.rc != 0
+  tags:
+    - etcd_setup
+    - etcd_certs
+
+- name: Определение первой ноды для генерации CA
+  ansible.builtin.set_fact:
+    is_ca_node: "{{ inventory_hostname == groups['etcd'][0] }}"
+  tags:
+    - etcd_setup
+    - etcd_certs
+
+- name: Генерация CA приватного ключа (только на первой ноде)
+  ansible.builtin.command:
+    cmd: openssl genrsa -out {{ etcd_tls_dir }}/ca.key 4096
+    creates: "{{ etcd_tls_dir }}/ca.key"
+    chdir: "{{ etcd_tls_dir }}"
+  when: is_ca_node | bool
+  tags:
+    - etcd_setup
+    - etcd_certs
+
+- name: Генерация CA сертификата (только на первой ноде)
+  ansible.builtin.shell:
+    cmd: >
+      openssl req -x509 -new -key ca.key -days 10000 -out ca.crt
+      -subj "/C=RU/ST=Moscow Region/L=Moscow/O=MyOrg/OU=MyUnit/CN=myorg.com"
+    creates: "{{ etcd_tls_dir }}/ca.crt"
+  args:
+    chdir: "{{ etcd_tls_dir }}"
+  when: is_ca_node | bool
+  tags:
+    - etcd_setup
+    - etcd_certs
+
+- name: Получение CA сертификата с первой ноды
+  ansible.builtin.slurp:
+    src: "{{ etcd_tls_dir }}/ca.crt"
+  register: ca_cert_content
+  delegate_to: "{{ groups['etcd'][0] }}"
+  run_once: true
+  tags:
+    - etcd_setup
+    - etcd_certs
+
+- name: Получение CA ключа с первой ноды
+  ansible.builtin.slurp:
+    src: "{{ etcd_tls_dir }}/ca.key"
+  register: ca_key_content
+  delegate_to: "{{ groups['etcd'][0] }}"
+  run_once: true
+  tags:
+    - etcd_setup
+    - etcd_certs
+
+- name: Копирование CA сертификата на остальные ноды
+  ansible.builtin.copy:
+    content: "{{ ca_cert_content.content | b64decode }}"
+    dest: "{{ etcd_tls_dir }}/ca.crt"
+    owner: "{{ etcd_user }}"
+    group: "{{ etcd_group }}"
+    mode: '0644'
+  when: not is_ca_node | bool
+  tags:
+    - etcd_setup
+    - etcd_certs
+
+- name: Копирование CA ключа на остальные ноды
+  ansible.builtin.copy:
+    content: "{{ ca_key_content.content | b64decode }}"
+    dest: "{{ etcd_tls_dir }}/ca.key"
+    owner: "{{ etcd_user }}"
+    group: "{{ etcd_group }}"
+    mode: '0600'
+  when: not is_ca_node | bool
+  tags:
+    - etcd_setup
+    - etcd_certs
+
+- name: Установка прав доступа на CA сертификат
+  ansible.builtin.file:
+    path: "{{ etcd_tls_dir }}/ca.crt"
+    mode: '0644'
+    owner: "{{ etcd_user }}"
+    group: "{{ etcd_group }}"
+  tags:
+    - etcd_setup
+    - etcd_certs
+
+- name: Установка прав доступа на CA приватный ключ
+  ansible.builtin.file:
+    path: "{{ etcd_tls_dir }}/ca.key"
+    mode: '0600'
+    owner: "{{ etcd_user }}"
+    group: "{{ etcd_group }}"
+  tags:
+    - etcd_setup
+    - etcd_certs
+
+- name: Создание конфигурационного файла для SAN сертификата
+  ansible.builtin.template:
+    src: etcd-cert-san.conf.j2
+    dest: "{{ etcd_tls_dir }}/{{ inventory_hostname }}.san.conf"
+    owner: "{{ etcd_user }}"
+    group: "{{ etcd_group }}"
+    mode: '0644'
+  tags:
+    - etcd_setup
+    - etcd_certs
+
+- name: Генерация приватного ключа для ноды
+  ansible.builtin.command:
+    cmd: openssl genrsa -out {{ inventory_hostname }}.key 4096
+    creates: "{{ etcd_key_file }}"
+    chdir: "{{ etcd_tls_dir }}"
+  tags:
+    - etcd_setup
+    - etcd_certs
+
+- name: Генерация CSR для ноды
+  ansible.builtin.shell:
+    cmd: >
+      openssl req -config {{ inventory_hostname }}.san.conf
+      -new -key {{ inventory_hostname }}.key -out {{ inventory_hostname }}.csr
+      -subj "/C=RU/ST=Moscow Region/L=Moscow/O=MyOrg/CN={{ inventory_hostname }}"
+    creates: "{{ etcd_tls_dir }}/{{ inventory_hostname }}.csr"
+  args:
+    chdir: "{{ etcd_tls_dir }}"
+  tags:
+    - etcd_setup
+    - etcd_certs
+
+- name: Генерация сертификата для ноды
+  ansible.builtin.shell:
+    cmd: >
+      openssl x509 -extfile {{ inventory_hostname }}.san.conf -extensions req_ext
+      -req -in {{ inventory_hostname }}.csr -CA ca.crt -CAkey ca.key
+      -CAcreateserial -out {{ inventory_hostname }}.crt -days 10000
+    creates: "{{ etcd_cert_file }}"
+  args:
+    chdir: "{{ etcd_tls_dir }}"
+  tags:
+    - etcd_setup
+    - etcd_certs
+
+- name: Удаление временных файлов (CSR и конфиг)
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ etcd_tls_dir }}/{{ inventory_hostname }}.csr"
+    - "{{ etcd_tls_dir }}/{{ inventory_hostname }}.san.conf"
+  tags:
+    - etcd_setup
+    - etcd_certs
+
+- name: Установка прав доступа на приватный ключ ноды
+  ansible.builtin.file:
+    path: "{{ etcd_key_file }}"
+    mode: '0600'
+    owner: "{{ etcd_user }}"
+    group: "{{ etcd_group }}"
+  tags:
+    - etcd_setup
+    - etcd_certs
+
+- name: Установка прав доступа на сертификат ноды
+  ansible.builtin.file:
+    path: "{{ etcd_cert_file }}"
+    mode: '0644'
+    owner: "{{ etcd_user }}"
+    group: "{{ etcd_group }}"
+  tags:
+    - etcd_setup
+    - etcd_certs
+
+- name: Установка прав доступа на CA сертификат
+  ansible.builtin.file:
+    path: "{{ etcd_ca_cert }}"
+    mode: '0644'
+    owner: "{{ etcd_user }}"
+    group: "{{ etcd_group }}"
+  tags:
+    - etcd_setup
+    - etcd_certs
+
+- name: Установка владельца на директорию с сертификатами
+  ansible.builtin.file:
+    path: "{{ etcd_tls_dir }}"
+    owner: "{{ etcd_user }}"
+    group: "{{ etcd_group }}"
+    mode: '0755'
+    recurse: true
+  tags:
+    - etcd_setup
+    - etcd_certs
+
+# Генерация клиентских сертификатов для Patroni
+- name: Генерация приватного ключа для etcd-client
+  ansible.builtin.command:
+    cmd: openssl genrsa -out etcd-client.key 4096
+    creates: "{{ etcd_tls_dir }}/etcd-client.key"
+    chdir: "{{ etcd_tls_dir }}"
+  when: is_ca_node | bool
+  tags:
+    - etcd_setup
+    - etcd_certs
+
+- name: Генерация CSR для etcd-client
+  ansible.builtin.shell:
+    cmd: >
+      openssl req -new -key etcd-client.key -out etcd-client.csr
+      -subj "/C=RU/ST=Moscow Region/L=Moscow/O=MyOrg/CN=etcd-client"
+    creates: "{{ etcd_tls_dir }}/etcd-client.csr"
+  args:
+    chdir: "{{ etcd_tls_dir }}"
+  when: is_ca_node | bool
+  tags:
+    - etcd_setup
+    - etcd_certs
+
+- name: Генерация сертификата для etcd-client
+  ansible.builtin.shell:
+    cmd: >
+      openssl x509 -req -in etcd-client.csr -CA ca.crt -CAkey ca.key
+      -CAcreateserial -out etcd-client.crt -days 10000
+    creates: "{{ etcd_tls_dir }}/etcd-client.crt"
+  args:
+    chdir: "{{ etcd_tls_dir }}"
+  when: is_ca_node | bool
+  tags:
+    - etcd_setup
+    - etcd_certs
+
+- name: Удаление CSR файла etcd-client
+  ansible.builtin.file:
+    path: "{{ etcd_tls_dir }}/etcd-client.csr"
+    state: absent
+  when: is_ca_node | bool
+  tags:
+    - etcd_setup
+    - etcd_certs
+
+- name: Получение клиентского сертификата etcd с первой ноды
+  ansible.builtin.slurp:
+    src: "{{ etcd_tls_dir }}/etcd-client.crt"
+  register: etcd_client_cert_content
+  delegate_to: "{{ groups['etcd'][0] }}"
+  run_once: true
+  tags:
+    - etcd_setup
+    - etcd_certs
+
+- name: Получение клиентского ключа etcd с первой ноды
+  ansible.builtin.slurp:
+    src: "{{ etcd_tls_dir }}/etcd-client.key"
+  register: etcd_client_key_content
+  delegate_to: "{{ groups['etcd'][0] }}"
+  run_once: true
+  tags:
+    - etcd_setup
+    - etcd_certs
+
+- name: Копирование клиентского сертификата на все ноды
+  ansible.builtin.copy:
+    content: "{{ etcd_client_cert_content.content | b64decode }}"
+    dest: "{{ etcd_tls_dir }}/etcd-client.crt"
+    owner: "{{ etcd_user }}"
+    group: "{{ etcd_group }}"
+    mode: '0644'
+  tags:
+    - etcd_setup
+    - etcd_certs
+
+- name: Копирование клиентского ключа на все ноды
+  ansible.builtin.copy:
+    content: "{{ etcd_client_key_content.content | b64decode }}"
+    dest: "{{ etcd_tls_dir }}/etcd-client.key"
+    owner: "{{ etcd_user }}"
+    group: "{{ etcd_group }}"
+    mode: '0600'
+  tags:
+    - etcd_setup
+    - etcd_certs
+
+# Конфигурация etcd
+- name: Копирование шаблона конфигурации etcd.conf.yml
+  ansible.builtin.template:
+    src: etcd.conf.yml.j2
+    dest: "{{ etcd_config_file }}"
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Reload systemd
+  tags:
+    - etcd_setup
+    - etcd_config
+
+- name: Копирование шаблона systemd unit файла
+  ansible.builtin.template:
+    src: etcd.service.j2
+    dest: "{{ etcd_service_file }}"
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Reload systemd
+  tags:
+    - etcd_setup
+    - etcd_config
+
+- name: Выполнение systemctl daemon-reload
+  ansible.builtin.systemd:
+    daemon_reload: true
+  tags:
+    - etcd_setup
+    - etcd_config
+
+- name: Включение сервиса etcd
+  ansible.builtin.systemd:
+    name: "{{ etcd_service_name }}"
+    enabled: true
+  tags:
+    - etcd_setup
+    - etcd_config
+    - etcd_start
+
+# Запуск и проверка etcd
+- name: Определение первой ноды кластера
+  ansible.builtin.set_fact:
+    is_first_node: "{{ inventory_hostname == etcd_cluster_nodes[0].name }}"
+  tags:
+    - etcd_setup
+    - etcd_start
+
+- name: Запуск сервиса etcd на первой ноде
+  ansible.builtin.systemd:
+    name: "{{ etcd_service_name }}"
+    state: started
+  when: is_first_node
+  register: etcd_start_first
+  failed_when: false
+  tags:
+    - etcd_setup
+    - etcd_start
+
+- name: Ожидание доступности порта etcd на первой ноде
+  ansible.builtin.wait_for:
+    host: "{{ ansible_host }}"
+    port: "{{ etcd_client_port }}"
+    delay: 5
+    timeout: 60
+  when: is_first_node
+  tags:
+    - etcd_setup
+    - etcd_start
+
+- name: Запуск сервиса etcd на остальных нодах
+  ansible.builtin.systemd:
+    name: "{{ etcd_service_name }}"
+    state: started
+  when: not is_first_node
+  tags:
+    - etcd_setup
+    - etcd_start
+
+- name: Ожидание готовности etcd на всех нодах (проверка порта)
+  ansible.builtin.wait_for:
+    host: "{{ ansible_host }}"
+    port: "{{ etcd_client_port }}"
+    delay: 5
+    timeout: 60
+  tags:
+    - etcd_setup
+    - etcd_start
+
+- name: Построение списка endpoints для проверки здоровья кластера
+  ansible.builtin.set_fact:
+    etcd_endpoints: >-
+      {%- for node in etcd_cluster_nodes -%}
+      https://{{ node.name }}:{{ etcd_client_port }}{%- if not loop.last %},{% endif -%}
+      {%- endfor -%}
+  run_once: true
+  tags:
+    - etcd_setup
+    - etcd_start
+
+- name: Проверка здоровья etcd кластера (после запуска всех нод)
+  ansible.builtin.command: >
+    etcdctl
+    --cacert={{ etcd_ca_cert }}
+    --cert={{ etcd_tls_dir }}/etcd-client.crt
+    --key={{ etcd_tls_dir }}/etcd-client.key
+    --endpoints={{ etcd_endpoints }}
+    endpoint health
+  register: etcd_cluster_health
+  changed_when: false
+  failed_when: etcd_cluster_health.rc != 0
+  retries: 10
+  delay: 10
+  until: etcd_cluster_health.rc == 0
+  run_once: true
+  tags:
+    - etcd_setup
+    - etcd_start

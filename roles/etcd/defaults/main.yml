@@ -1,0 +1,65 @@
+---
+# defaults file for etcd
+
+# Версия etcd
+etcd_version: "v3.5.15"
+etcd_download_url: "https://github.com/etcd-io/etcd/releases/download/{{ etcd_version }}/etcd-{{ etcd_version }}-linux-amd64.tar.gz"
+etcd_archive_name: "etcd-{{ etcd_version }}-linux-amd64.tar.gz"
+
+# Системный пользователь и группа
+etcd_user: "etcd"
+etcd_group: "etcd"
+etcd_shell: "/sbin/nologin"
+
+# Директории
+etcd_data_dir: "/var/lib/etcd/default"
+etcd_config_dir: "/etc/etcd"
+etcd_tls_dir: "/etc/default/etcd/.tls"
+etcd_binary_dir: "/usr/bin"
+
+# Порты
+etcd_peer_port: 2380
+etcd_client_port: 2379
+
+# Настройки кластера
+etcd_cluster_token: "etcd_scope"
+etcd_initial_cluster_state: "new"  # После первого запуска изменить на "existing"
+etcd_namespace: ""  # Пустое значение означает корневой namespace
+
+# Таймауты и интервалы
+etcd_election_timeout: 5000  # миллисекунды
+etcd_heartbeat_interval: 500  # миллисекунды
+
+# Настройки TLS
+etcd_tls_enabled: true
+etcd_ca_cert: "{{ etcd_tls_dir }}/ca.crt"
+etcd_cert_file: "{{ etcd_tls_dir }}/{{ inventory_hostname }}.crt"
+etcd_key_file: "{{ etcd_tls_dir }}/{{ inventory_hostname }}.key"
+etcd_client_cert_auth: true
+etcd_peer_cert_auth: true
+
+# Systemd service
+etcd_service_name: "etcd"
+etcd_service_file: "/etc/systemd/system/{{ etcd_service_name }}.service"
+etcd_config_file: "{{ etcd_config_dir }}/etcd.conf.yml"
+
+# Настройки для генерации initial-cluster строки
+# Формат: "name1=https://host1:2380,name2=https://host2:2380,..."
+# Эта переменная будет генерироваться динамически в tasks
+etcd_initial_cluster_template: >-
+  {% for node in etcd_cluster_nodes %}
+  {{ node.name }}=https://{{ node.name }}:{{ etcd_peer_port }}{%- if not loop.last %},{% endif %}{%- endfor %}
+
+# URL для listen и advertise
+etcd_listen_peer_urls: "https://0.0.0.0:{{ etcd_peer_port }}"
+etcd_listen_client_urls: "https://0.0.0.0:{{ etcd_client_port }}"
+# advertise URLs будут генерироваться динамически на основе inventory_hostname
+etcd_advertise_client_urls: "https://{{ inventory_hostname }}:{{ etcd_client_port }}"
+etcd_initial_advertise_peer_urls: "https://{{ inventory_hostname }}:{{ etcd_peer_port }}"
+
+# Лимиты для systemd
+etcd_limit_nofile: 40000
+
+# Настройки для проверки работоспособности
+etcd_health_check_timeout: 30
+etcd_wait_for_cluster_ready: true

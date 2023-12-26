@@ -1,0 +1,17 @@
+[Unit]
+Description=etcd key-value store
+Documentation=https://etcd.io/docs/
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User={{ etcd_user }}
+Type=notify
+ExecStart={{ etcd_binary_dir }}/etcd --config-file={{ etcd_config_file }}
+Restart=always
+RestartSec=5
+TimeoutStartSec=300
+LimitNOFILE={{ etcd_limit_nofile }}
+
+[Install]
+WantedBy=multi-user.target

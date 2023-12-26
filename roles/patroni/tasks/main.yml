@@ -1,0 +1,259 @@
+---
+# tasks file for patroni
+
+# ============================================================================
+# 4.2. Проверка и установка системных пакетов Python
+# ============================================================================
+
+- name: Проверка текущей версии Python3
+  ansible.builtin.command: python3 --version
+  register: python_version_check
+  changed_when: false
+  failed_when: false
+  tags:
+    - patroni_python
+
+- name: Вывод информации о текущем Python
+  ansible.builtin.debug:
+    msg: "Используется системный Python: {{ python_version_check.stdout | default('не установлен') }}"
+  when: python_version_check.rc == 0
+  tags:
+    - patroni_python
+
+- name: Ожидание освобождения apt lock (unattended-upgrades)
+  ansible.builtin.shell: |
+    set -o pipefail
+    while fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1 || \
+          fuser /var/lib/dpkg/lock >/dev/null 2>&1 || \
+          fuser /var/lib/apt/lists/lock >/dev/null 2>&1; do
+      echo "Ожидание освобождения apt lock..."
+      sleep 5
+    done
+    echo "apt lock свободен"
+  args:
+    executable: /bin/bash
+  when: ansible_os_family == "Debian"
+  changed_when: false
+  tags:
+    - patroni_python
+
+- name: Установка системных пакетов Python (pip, venv, dev)
+  ansible.builtin.apt:
+    name:
+      - python3-pip
+      - python3-venv
+      - python3-dev
+    state: present
+    update_cache: true
+  when: ansible_os_family == "Debian"
+  register: apt_python_install
+  retries: 3
+  delay: 10
+  until: apt_python_install is succeeded
+  tags:
+    - patroni_python
+
+# ============================================================================
+# 4.3. Создание виртуального окружения
+# ============================================================================
+
+- name: Создание домашней директории пользователя postgres
+  ansible.builtin.file:
+    path: "{{ postgresql_home_dir }}"
+    state: directory
+    owner: postgres
+    group: postgres
+    mode: '0755'
+  tags:
+    - patroni_install
+
+- name: Создание директории для Patroni
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: postgres
+    group: postgres
+    mode: '0755'
+  loop:
+    - "{{ patroni_install_dir }}"
+    - "{{ patroni_python_packages_dir }}"
+    - "{{ patroni_config_dir }}"
+    - "{{ patroni_log_dir }}"
+  tags:
+    - patroni_install
+
+- name: Создание виртуального окружения Python
+  ansible.builtin.command:
+    cmd: python3 -m venv {{ patroni_venv_dir }}
+    creates: "{{ patroni_venv_dir }}/bin/activate"
+  become_user: postgres
+  tags:
+    - patroni_install
+
+- name: Обновление pip в виртуальном окружении
+  ansible.builtin.pip:
+    name:
+      - pip
+      - setuptools
+      - wheel
+    state: present
+    virtualenv: "{{ patroni_venv_dir }}"
+  become_user: postgres
+  tags:
+    - patroni_install
+
+# ============================================================================
+# 4.4. Установка зависимостей Patroni
+# ============================================================================
+
+- name: Установка системных зависимостей для psycopg2
+  ansible.builtin.apt:
+    name:
+      - libpq-dev
+      - python3-dev
+    state: present
+  when: ansible_os_family == "Debian"
+  tags:
+    - patroni_install
+
+- name: Установка Patroni и зависимостей
+  ansible.builtin.pip:
+    name:
+      - "patroni[etcd3]=={{ patroni_version }}"
+      - psycopg2-binary
+      - python-etcd
+    state: present
+    virtualenv: "{{ patroni_venv_dir }}"
+  become_user: postgres
+  tags:
+    - patroni_install
+
+- name: Установка прав доступа на директорию Patroni
+  ansible.builtin.file:
+    path: "{{ patroni_install_dir }}"
+    owner: postgres
+    group: postgres
+    recurse: true
+  tags:
+    - patroni_install
+
+# ============================================================================
+# 4.5. Подготовка сертификатов TLS
+# ============================================================================
+
+- name: Создание директории для сертификатов Patroni
+  ansible.builtin.file:
+    path: "{{ patroni_certs_dir }}"
+    state: directory
+    owner: postgres
+    group: postgres
+    mode: '0700'
+  tags:
+    - patroni_certs
+
+- name: Копирование CA сертификата из etcd
+  ansible.builtin.copy:
+    src: "{{ patroni_etcd_tls_source_dir }}/ca.crt"
+    dest: "{{ patroni_certs_dir }}/ca.crt"
+    owner: postgres
+    group: postgres
+    mode: '0644'
+    remote_src: true
+  tags:
+    - patroni_certs
+
+- name: Копирование клиентских сертификатов etcd
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    owner: postgres
+    group: postgres
+    mode: "{{ item.mode }}"
+    remote_src: true
+  loop:
+    - src: "{{ patroni_etcd_tls_source_dir }}/etcd-client.crt"
+      dest: "{{ patroni_certs_dir }}/etcd-client.crt"
+      mode: '0644'
+    - src: "{{ patroni_etcd_tls_source_dir }}/etcd-client.key"
+      dest: "{{ patroni_certs_dir }}/etcd-client.key"
+      mode: '0600'
+  tags:
+    - patroni_certs
+
+# ============================================================================
+# 4.8. Конфигурация Patroni
+# ============================================================================
+
+- name: Удаление конфигурационных файлов PostgreSQL (Patroni будет управлять ими)
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ patroni_postgresql_data_dir }}/postgresql.conf"
+    - "{{ patroni_postgresql_data_dir }}/pg_hba.conf"
+  when: patroni_postgresql_data_dir is defined
+  tags:
+    - patroni_config
+
+- name: Копирование конфигурационного файла Patroni
+  ansible.builtin.template:
+    src: patroni-config.yml.j2
+    dest: "{{ patroni_config_file }}"
+    owner: postgres
+    group: postgres
+    mode: '0600'
+  notify: Перезапуск сервиса Patroni
+  tags:
+    - patroni_config
+
+- name: Копирование systemd unit файла Patroni
+  ansible.builtin.template:
+    src: patroni.service.j2
+    dest: /etc/systemd/system/patroni.service
+    owner: root
+    group: root
+    mode: '0644'
+  notify:
+    - Перезагрузка systemd daemon
+    - Перезапуск сервиса Patroni
+  tags:
+    - patroni_config
+
+- name: Включение сервиса Patroni
+  ansible.builtin.systemd:
+    name: patroni
+    enabled: "{{ patroni_service_enabled }}"
+    daemon_reload: true
+  tags:
+    - patroni_config
+
+# ============================================================================
+# 4.10. Запуск и проверка Patroni
+# ============================================================================
+
+- name: Запуск сервиса Patroni
+  ansible.builtin.systemd:
+    name: patroni
+    state: "{{ patroni_service_state }}"
+  tags:
+    - patroni_start
+
+- name: Ожидание запуска Patroni (30 секунд)
+  ansible.builtin.pause:
+    seconds: 30
+  when: patroni_service_state == "started"
+  tags:
+    - patroni_start
+
+- name: Проверка статуса сервиса Patroni
+  ansible.builtin.systemd:
+    name: patroni
+  register: patroni_service_status
+  tags:
+    - patroni_start
+
+- name: Вывод статуса Patroni
+  ansible.builtin.debug:
+    msg: "Статус Patroni: {{ patroni_service_status.status.ActiveState }}"
+  tags:
+    - patroni_start
